@@ -7,14 +7,12 @@ A profile API built by reverse engineering the JSON endpoints LinkedIn's own web
 🔗 **Live:** https://sourcely.chiragrai.de &nbsp;·&nbsp; **API docs:** https://sourcely.chiragrai.de/docs &nbsp;·&nbsp; five lookups free, no account needed
 
 [![CI](https://github.com/cro2003/linkedin-profile-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/cro2003/linkedin-profile-viewer/actions/workflows/ci.yml)
-[![Deploy](https://github.com/cro2003/linkedin-profile-viewer/actions/workflows/deploy.yml/badge.svg)](https://github.com/cro2003/linkedin-profile-viewer/actions/workflows/deploy.yml)
-[![Deployment](https://img.shields.io/github/deployments/cro2003/linkedin-profile-viewer/production?label=production&logo=github)](https://sourcely.chiragrai.de/)
 
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
 ![MongoDB](https://img.shields.io/badge/MongoDB-cache-47A248?logo=mongodb&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-queue_&_leases-DC382D?logo=redis&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-88_passing-brightgreen?logo=pytest&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-86_passing-brightgreen?logo=pytest&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-orange)
 
 ![Looking up a profile end to end](assets/demo.gif)
@@ -183,7 +181,7 @@ flowchart TB
     client["Client / browser"]
 
     subgraph edge["Host"]
-        traefik["Traefik<br/>TLS · Let's Encrypt · HTTP to HTTPS"]
+        proxy["Reverse proxy<br/>TLS · HTTP to HTTPS"]
     end
 
     subgraph app["Docker compose"]
@@ -195,7 +193,7 @@ flowchart TB
 
     linkedin["LinkedIn internal JSON API"]
 
-    client -->|HTTPS| traefik --> api
+    client -->|HTTPS| proxy --> api
     api -->|enqueue| redis
     api -->|read cache| mongo
     redis -->|job| worker
@@ -459,7 +457,8 @@ to reach an env file or a secret store.
 | `SESSION_TTL_DAYS` | `7` | session lifetime |
 | `COOKIE_SECURE` | `false` | true once you're behind HTTPS |
 | `TRUST_PROXY_HEADERS` | `false` | only true behind a proxy you control, see [Security](#security) |
-| `FORWARDED_ALLOW_IPS` | — | uvicorn's trust setting for `X-Forwarded-Proto`, set by the Traefik overlay |
+| `TRUSTED_PROXY_COUNT` | `1` | how many proxies sit in front; decides which `X-Forwarded-For` entry is the visitor |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | proxies whose `X-Forwarded-Proto` uvicorn believes |
 | `PROXY_REQUIRED` | `false` | when false, a dead outbound proxy falls back to direct |
 | `SSE_MAX_DURATION_SEC` | `300` | hard cap on a stream |
 | `OTP_WAIT_SEC` | `600` | how long a login waits for a verification code |
@@ -483,6 +482,7 @@ callers get `ANON_FREE_LOOKUPS` free.
 | `GET` | `/v1/quota` | remaining free lookups |
 | `GET` | `/v1/media?u=...` | image proxy, allowlisted to LinkedIn's CDN |
 | `GET` | `/health` | dependencies and per-account status |
+| `GET` | `/healthz` | readiness: `200`, or `503` when Mongo or Redis is unreachable |
 
 ### Accounts and keys
 
@@ -559,14 +559,14 @@ no proxy lists. I check the full history for that, not just the working tree.
 | Sessions | opaque tokens in Redis with a TTL, `httpOnly` cookies, revocable server-side |
 | Login enumeration | wrong email and wrong password return byte-identical responses |
 | Privilege escalation | runtime config is an allowlist, so `SUPERADMIN_PASSWORD` can't be written through it; an admin can't disable or demote themselves |
-| Rate-limit evasion | `X-Forwarded-For` is trusted **only** when `TRUST_PROXY_HEADERS=true`, which the Traefik overlay sets because Traefik is the one setting the header. Without a trusted proxy in front, any caller could forge it and reset their own quota |
+| Rate-limit evasion | `X-Forwarded-For` is trusted **only** when `TRUST_PROXY_HEADERS=true`, and then only the entry my own proxies added, counted from the right by `TRUSTED_PROXY_COUNT`. The left end of that header is whatever the caller typed, so believing it would let anyone reset their own quota |
 | Free-tier evasion | quota counts per browser cookie *and* per IP, so clearing cookies doesn't reset it, while a shared office NAT isn't punished for it either |
 | SSRF via the image proxy | exact-match host allowlist, HTTPS only, `image/*` only, 8 MB cap. Tested against cloud metadata, loopback, internal service names and lookalikes like `media.licdn.com.evil.com` |
 | Data store exposure | Mongo and Redis sit on an internal Docker network with no published ports |
 
 ## Tests
 
-88 tests, no Mongo, Redis, browser or network needed. They run offline in under a second.
+86 tests, no Mongo, Redis, browser or network needed. They run offline in under a second.
 
 ```bash
 pip install -r requirements.txt
@@ -583,7 +583,7 @@ I wrote them against the things that actually broke, not for a coverage number:
 | Cookie handling | a persisted jar keeps its seeded cookies (a domain filter once wiped the session outright); a partial jar is refused |
 | Account pool | one in-flight request per account; cooldown enforced; unusable accounts skipped; leasing preserves every field |
 | Auth | scrypt round-trip, per-user salts, key hashing, quota arithmetic including the IP path |
-| Rate limiting | `X-Forwarded-For` ignored unless explicitly trusted |
+| Rate limiting | `X-Forwarded-For` ignored unless explicitly trusted, and a forged entry in it never believed |
 | Image proxy | seven SSRF rejection cases |
 | Login URLs | a refusal URL with "challenge" in its query string is not a checkpoint |
 
@@ -598,39 +598,30 @@ It runs anywhere Docker does:
 docker compose up -d --build
 ```
 
-For anything public, put it behind a reverse proxy that terminates TLS.
-`docker-compose.traefik.yml` is an overlay for a Traefik setup: it publishes only the API,
-sets `COOKIE_SECURE`, `TRUST_PROXY_HEADERS` and `FORWARDED_ALLOW_IPS`, and keeps the worker,
-Mongo and Redis on the internal network with no route in from outside.
+For anything public, put it behind a reverse proxy that terminates TLS, then set
+`COOKIE_SECURE=true`, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_COUNT` and
+`FORWARDED_ALLOW_IPS`. `docker-compose.traefik.yml` is a ready-made overlay for Traefik that
+publishes only the API and keeps the worker, Mongo and Redis internal.
 
 ```mermaid
 flowchart LR
-    pr["Pull request"] --> ci
-
-    subgraph ci["CI"]
-        lint["ruff<br/>lint + format"]
-        test["pytest<br/>88 tests"]
-        audit["pip-audit"]
-        build["docker build"]
-    end
-
-    ci --> merge["Merge to main"] --> deploy
-
-    subgraph deploy["Deploy"]
-        pull["pull the new revision"]
-        cfg["write config from secrets"]
-        up["rebuild and restart"]
-        health{"/health passes<br/>within 90s?"}
-    end
-
-    pull --> cfg --> up --> health
-    health -->|yes| live["Live, prune old images"]
-    health -->|no| fail["Fail the deploy,<br/>dump container logs"]
+    pr["Pull request"] --> checks["Checks<br/>ruff · pytest · pip-audit<br/>image build · scan"]
+    checks -.->|labelled preview| preview["Throwaway copy<br/>of the PR"]
+    checks --> merge["Merge to main"]
+    merge --> release["Build · scan · sign<br/>push the image"]
+    release --> approve["I approve<br/>the deploy"]
+    approve --> health{"/healthz<br/>passes?"}
+    health -->|yes| live["Live"]
+    health -->|no| back["Roll back to the<br/>previous image"]
 ```
 
-The health gate matters more than it looks. `compose up -d` exiting zero tells you a
-container started, not that the app works. Without that gate a broken build deploys
-"successfully" and you find out from a user instead of from CI.
+The checks run inside the Dockerfile's `test` stage, so `docker build --target test .` gives
+the same answer on a laptop as in CI. Production never builds anything: it runs the exact
+image that was scanned and signed, pinned by digest.
+
+The health check matters more than it looks. A started container isn't a working app, so
+`/healthz` pings Mongo and Redis and answers `503` when either is gone. A release that can't
+pass it is rolled back instead of being discovered by a user.
 
 ## Limitations
 
