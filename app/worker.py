@@ -198,3 +198,5 @@ class WorkerSettings:
     # job state lives in Mongo; arq's copy only needs to outlive the dedupe window
     keep_result = 10
     max_jobs = 4
+    # how soon `arq --check` notices a stuck worker
+    health_check_interval = 30
