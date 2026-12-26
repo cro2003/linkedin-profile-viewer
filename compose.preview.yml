@@ -3,6 +3,9 @@ services:
   app:
     image: ${IMAGE}
     env_file: .env.preview
+    environment: # a throwaway admin, shown in the preview comment
+      SUPERADMIN_EMAIL: ${PREVIEW_USER}
+      SUPERADMIN_PASSWORD: ${PREVIEW_PASSWORD}
     depends_on: { mongo: { condition: service_healthy }, redis: { condition: service_healthy } }
     networks: { default: {}, preview: { aliases: ["${NAME}.internal"] } }
     healthcheck:
