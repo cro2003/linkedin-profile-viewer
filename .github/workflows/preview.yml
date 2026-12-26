@@ -70,10 +70,6 @@ jobs:
           # the hourly cleanup would delete an image that isn't running yet
           exec 9</preview; flock -s -w 120 9
           docker load -q -i "$RUNNER_TEMP/app.tar"
-          # the database outlives a push, and so does the admin in it: keep its password
-          old=$(docker ps -aq --filter "label=com.docker.compose.project=$NAME" | xargs -r docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^SUPERADMIN_PASSWORD=//p' | head -1)
-          export PREVIEW_USER=admin@example.com PREVIEW_PASSWORD="${old:-$(openssl rand -hex 12)}"
-          printf '%s\n' "PREVIEW_USER=$PREVIEW_USER" "PREVIEW_PASSWORD=$PREVIEW_PASSWORD" >> "$GITHUB_ENV"
           docker compose -p "$NAME" -f compose.preview.yml up -d --remove-orphans --wait --wait-timeout 120 ||
             { docker compose -p "$NAME" -f compose.preview.yml logs --tail 50; exit 1; }
 
@@ -88,10 +84,11 @@ jobs:
           API: ${{ github.api_url }}/repos/${{ github.repository }}/issues
           PR: ${{ github.event.number }}
         run: |
+          get() { sed -n "s/^$1=//p" .env.preview; }
           case $STATE in
             success)
               text="### ✅ Preview is live"$'\n\n'"**https://$NAME.preview.chiragrai.de**"$'\n\n'"| | |"$'\n'"|---|---|"$'\n'"| Commit | [\`${SHA::7}\`]($COMMIT) |"
-              text+=$'\n'"| Admin login | \`$PREVIEW_USER\` |"$'\n'"| Password | \`$PREVIEW_PASSWORD\` |"
+              text+=$'\n'"| Admin login | \`$(get SUPERADMIN_EMAIL)\` |"$'\n'"| Password | \`$(get SUPERADMIN_PASSWORD)\` |"
               text+=$'\n\n'"Public and temporary: use fake data only. It updates with every push, and is deleted with its data when the label is removed, the PR closes, or after 48 hours without a push." ;;
             *) text="### ❌ Preview not running"$'\n\n'"${REFUSED:-"[\`${SHA::7}\`]($COMMIT) failed to start: [open the log]($RUN)"}" ;;
           esac
