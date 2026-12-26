@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     rate_limit_write_per_min: int = 10
     rate_limit_read_per_min: int = 60
     trust_proxy_headers: bool = False
+    trusted_proxy_count: int = Field(default=1, ge=1)
 
     superadmin_email: str | None = None
     superadmin_password: str | None = None

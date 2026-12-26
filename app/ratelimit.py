@@ -8,28 +8,12 @@ import logging
 import secrets
 import time
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 
 from app import metrics
-from app.config import settings
 from app.db import redis
 
 log = logging.getLogger(__name__)
-
-
-def client_identity(request: Request, api_key: str | None) -> str:
-    """Prefer the API key; fall back to IP.
-
-    X-Forwarded-For is only honoured when we are knowingly behind a proxy that
-    sets it — otherwise any caller can forge it and dodge the limit entirely.
-    """
-    if api_key:
-        return f"key:{api_key[:12]}"
-    if settings.trust_proxy_headers:
-        forwarded = request.headers.get("x-forwarded-for", "")
-        if forwarded:
-            return f"ip:{forwarded.split(',')[0].strip()}"
-    return f"ip:{request.client.host if request.client else 'unknown'}"
 
 
 async def check(identity: str, bucket: str, limit: int, window_sec: int) -> tuple[int, int]:

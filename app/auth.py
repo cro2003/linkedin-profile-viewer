@@ -183,10 +183,18 @@ class Caller:
 
 
 def client_ip(request: Request) -> str:
+    """The visitor's address.
+
+    Each proxy appends the address it saw, so only the last `trusted_proxy_count`
+    entries of X-Forwarded-For are ours. Anything further left came from the caller
+    and can be forged to dodge the free quota.
+    """
     if settings.trust_proxy_headers:
-        forwarded = request.headers.get("x-forwarded-for", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
+        hops = request.headers.get("x-forwarded-for", "").split(",")
+        if len(hops) >= settings.trusted_proxy_count:
+            hop = hops[-settings.trusted_proxy_count].strip()
+            if hop:
+                return hop
     return request.client.host if request.client else "unknown"
 
 

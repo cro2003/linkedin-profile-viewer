@@ -5,6 +5,7 @@ layer never blocks on an upstream fetch. Auth, admin and the web pages live in
 api_auth.py, api_admin.py and web.py.
 """
 
+import asyncio
 import json
 import logging
 import secrets
@@ -346,15 +347,28 @@ async def read_stats():
     return {"counters": await metrics.snapshot(), "accounts": await pool.snapshot()}
 
 
-@app.get("/health")
-async def health():
+async def _dependencies() -> dict[str, str]:
     deps = {}
     for name, ping in (("mongo", mongo.admin.command("ping")), ("redis", redis.ping())):
         try:
-            await ping
+            await asyncio.wait_for(ping, timeout=3)
             deps[name] = "ok"
         except Exception as e:
             deps[name] = f"error: {type(e).__name__}"
+    return deps
+
+
+@app.get("/healthz")
+async def healthz():
+    """Decides whether a deploy worked, so unlike /health it fails with a 503."""
+    deps = await _dependencies()
+    ok = all(v == "ok" for v in deps.values())
+    return JSONResponse(status_code=200 if ok else 503, content=deps)
+
+
+@app.get("/health")
+async def health():
+    deps = await _dependencies()
     try:
         accounts = await pool.snapshot()
     except Exception as e:
